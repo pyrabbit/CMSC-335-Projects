@@ -149,32 +149,45 @@ class Job extends Thing implements Runnable {
      * will be changed, along with the boolean {@code isFinished}.  This method also updates the
      * {@link SeaPortProgram SeaPortProgram's} log.
      *
+     * <br/><br/>
+     *
+     * All GUI updates are performed on the Event Dispatch Thread (EDT) to ensure thread safety.
+     *
      * @param status A predefined {@link JobStatus}, used to determine the status of the current {@code Job}.
      */
     private void setStatus(JobStatus status) {
         this.status = status;
-        switch (status){
-            case RUNNING:
-                statusPanel.setBackground(Color.GREEN);
-                break;
-            case SUSPENDED:
-                statusPanel.setBackground(Color.YELLOW);
-                break;
-            case WAITING:
-                statusPanel.setBackground(Color.ORANGE);
-                break;
-            case DONE:
-                statusPanel.setBackground(Color.RED);
-                program.updateLog(JobLogMessage.FINISHED, this.getName(), ship.getName());
-                isFinished = true;
-                break;
-            case CANCELED:
-                statusPanel.setBackground(Color.RED);
-                program.updateLog(JobLogMessage.CANCELED, this.getName(), ship.getName());
-                isFinished = true;
-                break;
+
+        // Perform GUI updates on the Event Dispatch Thread
+        SwingUtilities.invokeLater(() -> {
+            switch (status){
+                case RUNNING:
+                    statusPanel.setBackground(Color.GREEN);
+                    break;
+                case SUSPENDED:
+                    statusPanel.setBackground(Color.YELLOW);
+                    break;
+                case WAITING:
+                    statusPanel.setBackground(Color.ORANGE);
+                    break;
+                case DONE:
+                    statusPanel.setBackground(Color.RED);
+                    isFinished = true;
+                    break;
+                case CANCELED:
+                    statusPanel.setBackground(Color.RED);
+                    isFinished = true;
+                    break;
+            }
+            statusLabel.setText(status.toString());
+        });
+
+        // Logging can happen outside EDT, but should still be thread-safe
+        if (status == JobStatus.DONE) {
+            program.updateLog(JobLogMessage.FINISHED, this.getName(), ship.getName());
+        } else if (status == JobStatus.CANCELED) {
+            program.updateLog(JobLogMessage.CANCELED, this.getName(), ship.getName());
         }
-        statusLabel.setText(status.toString());
     }
 
     /**
@@ -238,7 +251,13 @@ class Job extends Thing implements Runnable {
                 setStatus(JobStatus.WAITING);
                 try {
                     port.wait();
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException e) {
+                    // Restore interrupt status and exit gracefully
+                    Thread.currentThread().interrupt();
+                    cancelJob();
+                    setStatus(JobStatus.CANCELED);
+                    return;
+                }
             }
             program.updateResourceDisplay();
             ship.setIsBusy(true);
@@ -249,16 +268,24 @@ class Job extends Thing implements Runnable {
         while (startTime < stopTime && !isCanceled) {
             try {
                 Thread.sleep (100);
-            } catch (InterruptedException ignored) {}
+            } catch (InterruptedException e) {
+                // Restore interrupt status and exit gracefully
+                Thread.currentThread().interrupt();
+                cancelJob();
+                break;
+            }
 
             if (isRunning) {
                 setStatus(JobStatus.RUNNING);
                 startTime += 100;
-                progressBar.setValue((int)(((startTime - currentTime) / duration) * 100));
+                final int progressValue = (int)(((startTime - currentTime) / duration) * 100);
+                SwingUtilities.invokeLater(() -> {
+                    progressBar.setValue(progressValue);
+                    jobsTable.tableChanged(new TableModelEvent(jobsTableModel));
+                });
             } else {
                 setStatus(JobStatus.SUSPENDED);
             }
-            jobsTable.tableChanged(new TableModelEvent(jobsTableModel));
         }
 
         if (isCanceled && status != JobStatus.DONE) {
@@ -268,7 +295,7 @@ class Job extends Thing implements Runnable {
         }
 
         isFinished = true;
-        jobsTable.tableChanged(new TableModelEvent(jobsTableModel));
+        SwingUtilities.invokeLater(() -> jobsTable.tableChanged(new TableModelEvent(jobsTableModel)));
 
         synchronized (port) {
             deallocateWorkers();
@@ -365,27 +392,33 @@ class Job extends Thing implements Runnable {
     }
 
     /**
-     * Helper method for both {@link #canRun() canRun} and {@link #isWaiting() isWaiting}.  This method searches an
-     * {@link ArrayList} of {@link Person Persons} for the required workers.
+     * Helper method for both {@link #canRun() canRun} and {@link #isWaiting() isWaiting}.  This method searches a
+     * {@link java.util.List} of {@link Person Persons} for the required workers.
      *
-     * @param workers {@link ArrayList} of {@link Person Persons} to be searched.
+     * <br/><br/>
+     *
+     * Note: When passing resourcePool, caller must ensure proper synchronization during iteration.
+     *
+     * @param workers {@link java.util.List} of {@link Person Persons} to be searched.
      * @return {@code true} if all of the required workers are found.  <br/>
      * {@code false} if all of the required workers are NOT found.
      */
-    private boolean hasRequiredWorkers(ArrayList<Person> workers) {
+    private boolean hasRequiredWorkers(java.util.List<Person> workers) {
         ArrayList<Integer> indexes = new ArrayList<>();
-        for (String requirement : requirements) {
-            boolean workerFound = false;
-            for (Person person : workers) {
-                if (person.getSkill().equals(requirement) && !indexes.contains(person.getIndex())){
-                    workerFound = true;
-                    indexes.add(person.getIndex());
-                    break;
+        synchronized (workers) {
+            for (String requirement : requirements) {
+                boolean workerFound = false;
+                for (Person person : workers) {
+                    if (person.getSkill().equals(requirement) && !indexes.contains(person.getIndex())){
+                        workerFound = true;
+                        indexes.add(person.getIndex());
+                        break;
+                    }
                 }
-            }
-            if (!workerFound) {
-                program.updateLog(JobLogMessage.RESOURCES_REQUIRED, requirement, ship.getName());
-                return false;
+                if (!workerFound) {
+                    program.updateLog(JobLogMessage.RESOURCES_REQUIRED, requirement, ship.getName());
+                    return false;
+                }
             }
         }
         return true;
@@ -394,35 +427,47 @@ class Job extends Thing implements Runnable {
     /**
      * Helper method for {@link #isWaiting() isWaiting}.  Allocates the required workers to the appropriate ship.
      * Removes them from the {@link SeaPort#getResourcePool() resourcePool}.
+     *
+     * <br/><br/>
+     *
+     * Thread-safe: Synchronizes on resourcePool during iteration and modification.
      */
     private void allocateWorkers() {
         ArrayList<Person> workers = new ArrayList<>();
-        for (String requirement : requirements) {
-            for (Person worker : port.getResourcePool()) {
-                if (worker.getSkill().equals(requirement) && worker.getStatus() == WorkerStatus.AVAILABLE){
-                    worker.setLocation("Ship: " + ship.getName());
-                    worker.setStatus(WorkerStatus.WORKING);
-                    workers.add(worker);
-                    break;
+        synchronized (port.getResourcePool()) {
+            for (String requirement : requirements) {
+                for (Person worker : port.getResourcePool()) {
+                    if (worker.getSkill().equals(requirement) && worker.getStatus() == WorkerStatus.AVAILABLE){
+                        worker.setLocation("Ship: " + ship.getName());
+                        worker.setStatus(WorkerStatus.WORKING);
+                        workers.add(worker);
+                        break;
+                    }
                 }
             }
+            ship.setWorkers(workers);
+            port.getResourcePool().removeAll(workers);
         }
-        ship.setWorkers(workers);
-        port.getResourcePool().removeAll(workers);
         program.updateResourceDisplay();
     }
 
     /**
      * Helper method for {@link #run() isWaiting}.  Deallocates all workers from the appropriate ship.  Returns
      * them to the {@link SeaPort#getResourcePool() resourcePool}.
+     *
+     * <br/><br/>
+     *
+     * Thread-safe: Synchronizes on resourcePool during modification.
      */
     private void deallocateWorkers() {
         ArrayList<Person> workers = new ArrayList<>();
         for (Person worker : ship.getWorkers()) {
             worker.setLocation("Port: " + port.getName());
             worker.setStatus(WorkerStatus.AVAILABLE);
-            port.getResourcePool().add(worker);
             workers.add(worker);
+        }
+        synchronized (port.getResourcePool()) {
+            port.getResourcePool().addAll(workers);
         }
         ship.getWorkers().removeAll(workers);
         program.updateResourceDisplay();

@@ -1,6 +1,8 @@
 package SeaPortProject;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Scanner;
 
 /**
@@ -27,7 +29,8 @@ class SeaPort extends Thing {
     private ArrayList <Ship> queue;
     private ArrayList <Ship> ships;
     private ArrayList <Person> persons;
-    private ArrayList <Person> resourcePool;
+    // Synchronized list to ensure thread-safe access to the resource pool
+    private List <Person> resourcePool;
 
     /**
      * Constructor for {@code SeaPort}.
@@ -40,7 +43,8 @@ class SeaPort extends Thing {
         queue = new ArrayList<>();
         ships = new ArrayList<>();
         persons = new ArrayList<>();
-        resourcePool = new ArrayList<>();
+        // Wrap ArrayList in synchronized list for thread-safe operations
+        resourcePool = Collections.synchronizedList(new ArrayList<>());
     }
 
     /**
@@ -118,19 +122,34 @@ class SeaPort extends Thing {
     /**
      * Getter method for {@code resourcePool}.  All {@link Person Persons} within the {@code resourcePool}.
      *
-     * @return Current {@code resourcePool}.
+     * <br/><br/>
+     *
+     * Thread-safe: Returns a synchronized list. However, when iterating, external synchronization is required:
+     * <pre>
+     * synchronized(port.getResourcePool()) {
+     *     for (Person person : port.getResourcePool()) {
+     *         // ...
+     *     }
+     * }
+     * </pre>
+     *
+     * @return Current {@code resourcePool} (synchronized list).
      */
-    ArrayList<Person> getResourcePool() {
+    List<Person> getResourcePool() {
         return resourcePool;
     }
 
     /**
      * Setter method for {@code resourcePool}.  All {@link Person Persons} within the {@code resourcePool}.
      *
+     * <br/><br/>
+     *
+     * Thread-safe: Accepts any List implementation, but will be wrapped in a synchronized list internally.
+     *
      * @param resourcePool New {@code resourcePool}.
      */
-    void setResourcePool(ArrayList<Person> resourcePool) {
-        this.resourcePool = resourcePool;
+    void setResourcePool(List<Person> resourcePool) {
+        this.resourcePool = Collections.synchronizedList(new ArrayList<>(resourcePool));
     }
 
     /**

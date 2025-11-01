@@ -109,19 +109,27 @@ class Person extends Thing {
     /**
      * Setter method for {@code status}.
      *
+     * <br/><br/>
+     *
+     * All GUI updates are performed on the Event Dispatch Thread (EDT) to ensure thread safety.
+     *
      * @param status New {@code status}.
      */
     void setStatus(WorkerStatus status) {
-        switch (status) {
-            case WORKING:
-                statusPanel.setBackground(Color.GREEN);
-                break;
-            case AVAILABLE:
-                statusPanel.setBackground(Color.ORANGE);
-                break;
-        }
-        this.statusLabel.setText(status.toString());
         this.status = status;
+
+        // Perform GUI updates on the Event Dispatch Thread
+        SwingUtilities.invokeLater(() -> {
+            switch (status) {
+                case WORKING:
+                    statusPanel.setBackground(Color.GREEN);
+                    break;
+                case AVAILABLE:
+                    statusPanel.setBackground(Color.ORANGE);
+                    break;
+            }
+            statusLabel.setText(status.toString());
+        });
     }
 
     /**

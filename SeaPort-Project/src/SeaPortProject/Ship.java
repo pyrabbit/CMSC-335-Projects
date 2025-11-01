@@ -25,7 +25,8 @@ class Ship extends Thing {
     private ArrayList <Person> workers;
     private PortTime arrivalTime, dockTime;
     private double weight, length, width, draft;
-    private boolean isBusy = false;
+    // volatile ensures visibility of changes across threads without full synchronization
+    private volatile boolean isBusy = false;
 
     /**
      * Constructor for {@code Ship}.
@@ -234,6 +235,10 @@ class Ship extends Thing {
     /**
      * Getter method for {@code isBusy}.
      *
+     * <br/><br/>
+     *
+     * Thread-safe: This field is volatile, ensuring visibility across threads.
+     *
      * @return Current {@code isBusy}.
      */
     boolean getIsBusy() {
@@ -242,6 +247,10 @@ class Ship extends Thing {
 
     /**
      * Setter method for {@code isBusy}.
+     *
+     * <br/><br/>
+     *
+     * Thread-safe: This field is volatile, ensuring visibility across threads.
      *
      * @param isBusy New {@code isBusy}.
      */
